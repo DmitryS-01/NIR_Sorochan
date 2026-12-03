@@ -1,0 +1,139 @@
+\documentclass[12pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T2A]{fontenc}
+\usepackage[english,russian]{babel}
+
+\usepackage[a4paper,left=15mm,right=15mm,top=30mm,bottom=20mm]{geometry}
+\setlength{\headheight}{15pt}
+
+\usepackage{amsmath}
+\usepackage{lastpage}
+\usepackage[hidelinks]{hyperref}
+\urlstyle{same}
+
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[C]{\textbf{НИР \hfill Сорочан Дмитрий, БПАДИ242С}}
+\fancyfoot[C]{\thepage /\pageref*{LastPage}}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\parindent=10mm
+\parskip=3mm
+
+\makeatletter
+\renewcommand{\@biblabel}[1]{#1.}
+\makeatother
+
+
+
+
+\begin{document}
+
+
+
+
+
+
+
+\section*{\raggedright\hspace*{10mm}Профиль потока для назначения разрядности в смешанной квантизации}
+\hspace*{10mm}\textit{Научный руководитель -- А. В. Самарин.}
+
+
+
+
+
+
+
+
+
+
+
+\subsection*{\hspace*{10mm}Введение}
+
+\hspace*{10mm}Пусть в двух слоях сети по $n$ весов в FP$16$. Перевод любого из них в INT$4$ экономит $(16 - 4) \cdot n = 12 \cdot n$ бит на самих весах. При этом квантизация первого слоя может почти не изменить качество, а второго -- заметно его снизить. Можно ли заранее понять, какой слой выбрать?
+
+В HAWQ~\cite{hawq} блоки ранжируют по $\lambda_l / n_l$, где $\lambda_l$ -- наибольшее собственное значение гессиана функции потерь по весам блока, а $n_l$ -- число его параметров. Чем больше это отношение, тем выше приоритет блока при выборе точности. В HAQ~\cite{haq} разрядность подбирают с помощью обучения с подкреплением, а задержку и расход энергии оценивают на симуляторе устройства.
+
+В IFAP~\cite{ifap} по вкладу весов в поток сигнала выбирают, какие веса удалить. В IDAP++~\cite{idap} по дивергенции потока выбирают фильтры и целые слои для прореживания. В таблице~$3$ авторы совмещают прореживание по IDAP++ с квантизацией по HAWQ-V$3$ или HAQ. Я хочу проверить, можно ли использовать саму дивергенцию для выбора разрядности весов.
+
+
+
+
+
+
+
+
+
+
+
+
+\subsection*{\hspace*{10mm}Постановка задачи}
+
+\hspace*{10mm}\textit{Хочу по профилю потока выбрать, каким слоям хватит INT$4$, каким -- INT$8$, а какие лучше оставить в FP$16$.}
+
+Возьму сеть сегментации с энкодером ResNet-$50$ и Kvasir-SEG -- набор из $1000$ изображений полипов с масками. Совпадение предсказанной маски $P$ с разметкой $Y$ измерю по Dice
+$$
+    \text{Dice}(P, Y)
+    = 2 \cdot \frac{ | P \cap Y | }{ |P| + |Y| }.
+$$
+Через $Q(M)$ обозначу средний Dice модели $M$ на калибровочной выборке.
+
+Пусть $M$ -- обученная сеть в FP$16$. В модели $M_{l, b}$ квантизую только веса сверточного слоя $l$ до $b$ бит. Остальные веса и все активации оставлю в FP$16$. Тогда падение качества равно
+$$
+    \Delta_l(b)
+    = Q(M) - Q(M_{l, b}), \qquad b \in \{4, 8\}.
+$$
+Дивергенцию сверточного слоя посчитаю по формуле~$19$ из IDAP++~\cite{idap}. Для каждого изображения перемножу нормы Фробениуса весов и выходных активаций слоя и разделю на число элементов выходного тензора. Среднее по калибровочной выборке обозначу $D_l$. Ожидаю, что при большем $D_l$ квантизация слоя сильнее снизит Dice. Проверю это по корреляции Спирмена между $D_l$ и $\Delta_l(b)$ отдельно для $4$ и $8$ бит.
+
+Теперь выберу разрядности для всей сети. Пусть $n_l$ -- число весов сверточного слоя $l$. На хранение весов всех таких слоев отведу столько же бит, сколько требуется для INT$8$. Условие на разрядности имеет вид
+$$
+    \sum_l n_l \cdot b_l
+    \leq 8 \cdot \sum_l n_l, \qquad b_l \in \{4, 8, 16\}.
+$$
+Отсортирую слои по $D_l$ и выберу две границы. Слоям с малыми значениями назначу INT$4$, со средними -- INT$8$, с большими -- FP$16$. Из вариантов, которые укладываются в бюджет, возьму тот, у которого выше Dice на калибровочной выборке.
+
+При том же бюджете сравню результат с тремя вариантами. В первом переведу все сверточные веса в INT$8$. Во втором упорядочу слои по критерию HAWQ и заново подберу две границы. В третьем выберу разрядности с наименьшей суммой послойных потерь $\sum_l \Delta_l(b_l)$, где $\Delta_l(16) = 0$. Потери отдельных слоев могут не складываться, поэтому для каждой готовой модели измерю Dice на отдельной тестовой выборке. Сопоставлю Dice со средним числом бит на сверточный вес. После прореживания по IDAP++ заново посчитаю профиль оставшихся слоев и повторю сравнение.
+
+
+
+
+
+
+
+
+
+
+
+\subsection*{\hspace*{10mm}Описание применения генеративной модели}
+
+Использовал OpenAI Codex для поиска статей, подготовки и редактирования черновика введения и постановки задачи, проверки текста по статьям и оформления в \LaTeX.
+
+\begin{thebibliography}{4}
+    \raggedright
+    \bibitem{hawq} Z. Dong et al. HAWQ: Hessian AWare Quantization of Neural Networks with Mixed-Precision. ICCV, $2019$. \url{https://openaccess.thecvf.com/content_ICCV_2019/html/Dong_HAWQ_Hessian_AWare_Quantization_of_Neural_Networks_With_Mixed-Precision_ICCV_2019_paper.html}
+
+    \bibitem{haq} K. Wang et al. HAQ: Hardware-Aware Automated Quantization with Mixed Precision. CVPR, $2019$. \url{https://openaccess.thecvf.com/content_CVPR_2019/html/Wang_HAQ_Hardware-Aware_Automated_Quantization_With_Mixed_Precision_CVPR_2019_paper.html}
+
+    \bibitem{ifap} A. Samarin et al. Flow-Guided Neural Pruning: Signal-Flow Framework for Multi-Architecture Model Compression. Machine Learning and Knowledge Extraction, $2026$. \url{https://www.mdpi.com/2504-4990/8/8/236}
+
+    \bibitem{idap} A. Samarin et al. IDAP++: Advancing Divergence-Aware Pruning with Joint Filter and Layer Optimization. Proceedings of the ACM on Management of Data, $2026$, vol.~$4$, no.~$1$, art.~$45$. \url{https://dl.acm.org/doi/10.1145/3786659}
+
+\end{thebibliography}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\end{document}
